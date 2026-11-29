@@ -1,0 +1,13 @@
+.env
+config.json
+state.json
+monitor.log*
+internet-connection-and-remote-device-monitor.xml
+internet-connection-and-remote-device-monitor.xml.tmp
+remote-network-monitor.xml
+remote-network-monitor.xml.tmp
+remote-modem-monitor.xml
+remote-modem-monitor.xml.tmp
+__pycache__/
+*.pyc
+.pytest_cache/

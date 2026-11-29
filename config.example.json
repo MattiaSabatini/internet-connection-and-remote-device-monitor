@@ -1,0 +1,46 @@
+{
+  "monitor_modem_enabled": true,
+  "monitor_observer_internet_enabled": true,
+  "start_automatically": true,
+  "use_tray_icon": true,
+  "modem": {
+    "host": "modem.example.com",
+    "port": 443
+  },
+  "targets": [
+    {
+      "id": "main-router",
+      "name": "Main router",
+      "host": "modem.example.com",
+      "port": 443,
+      "failure_threshold": 2,
+      "enabled": true
+    }
+  ],
+  "interval_minutes": 1,
+  "timeout_seconds": 5,
+  "failure_threshold": 2,
+  "internet_controls": [
+    {
+      "host": "api.telegram.org",
+      "port": 443
+    },
+    {
+      "host": "1.1.1.1",
+      "port": 443
+    },
+    {
+      "host": "8.8.8.8",
+      "port": 53
+    }
+  ],
+  "internet_min_successes": 2,
+  "observer_failure_threshold": 2,
+  "notify_recovery": true,
+  "notify_observer_recovery": true,
+  "notify_restarts": true,
+  "repeat_alerts_enabled": false,
+  "repeat_alert_minutes": 60,
+  "state_file": "state.json",
+  "log_file": "monitor.log"
+}
