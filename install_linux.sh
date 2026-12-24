@@ -37,8 +37,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory="$project_dir"
-ExecStart="$venv_dir/bin/python" "$project_dir/monitor.py"
+WorkingDirectory=$project_dir
+ExecStart="$venv_dir/bin/python" "$project_dir/monitor.py" --watchdog
+WatchdogSec=105s
+NotifyAccess=main
 Restart=always
 RestartSec=10
 Environment=PYTHONUNBUFFERED=1
@@ -59,7 +61,8 @@ if [[ -d "$desktop_dir" ]]; then
 fi
 
 systemctl --user daemon-reload
-systemctl --user enable --now internet-connection-and-remote-device-monitor.service
+systemctl --user enable internet-connection-and-remote-device-monitor.service
+systemctl --user restart internet-connection-and-remote-device-monitor.service
 
 mkdir -p "$autostart_dir"
 cat > "$autostart_file" <<EOF

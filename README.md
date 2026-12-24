@@ -60,6 +60,7 @@ reachable endpoint associated with the remote network.
 - optional desktop GUI for settings, status, and event logs;
 - optional system-tray icon;
 - optional automatic startup with Windows or Linux;
+- a local watchdog that restarts a stopped or unresponsive monitor;
 - desktop shortcut;
 - event-only log files with unlimited timestamped archives.
 
@@ -349,16 +350,16 @@ Both files are ignored by Git. Never commit or share them.
 
 ## Windows installation
 
-The supplied installer expects the Conda environment `QuantumMat` in the standard
-Anaconda user directory. Adjust `install_scheduled_task.ps1` for a different environment.
+Activate the Python environment you want to use. The installer uses the active
+`python.exe` and the matching `pythonw.exe`. No particular Conda environment is required.
 
-Open Anaconda Prompt:
+Open Command Prompt or Anaconda Prompt:
 
 ```bat
 cd /d C:\path\to\internet-connection-and-remote-device-monitor
 copy config.example.json config.json
 copy .env.example .env
-%USERPROFILE%\anaconda3\envs\QuantumMat\python.exe -m pip install -r requirements.txt
+python.exe -m pip install -r requirements.txt
 ```
 
 Edit the two copied files before continuing.
@@ -366,20 +367,21 @@ Edit the two copied files before continuing.
 ### Test without sending notifications
 
 ```bat
-%USERPROFILE%\anaconda3\envs\QuantumMat\python.exe monitor.py --once --dry-run
+python.exe monitor.py --once --dry-run
 ```
 
 ### Test every enabled notification channel
 
 ```bat
-%USERPROFILE%\anaconda3\envs\QuantumMat\python.exe monitor.py --test-notification
+python.exe monitor.py --test-notification
 ```
 
 The GUI also provides `Send test notification`.
 
 ### Install Windows integration
 
-Open PowerShell in the project directory:
+Open an elevated PowerShell in the project directory. Make sure local scripts can run
+under your organization's policy. You can also specify `-Python C:\path\to\python.exe`.
 
 ```powershell
 .\install_scheduled_task.ps1
@@ -388,11 +390,33 @@ Open PowerShell in the project directory:
 The installer creates:
 
 - `Internet Connection & Remote Device Monitor`: background task started with Windows;
+- `Internet Connection & Remote Device Monitor - Watchdog`: independent recovery check every minute;
 - `Internet Connection & Remote Device Monitor GUI`: interface started after user logon;
 - `Internet Connection & Remote Device Monitor.lnk`: desktop shortcut.
 
 Old tasks and shortcuts from the previous Iliadbox-specific version are removed during
 migration. The background task has no maximum runtime.
+
+## Automatic recovery
+
+After updating an existing installation, rerun the installer for your operating system
+to enable the watchdog. Running the Python program manually does not install a service.
+
+- **Windows:** the monitor updates `.monitor-runtime/worker.heartbeat` about every ten
+  seconds. A separate scheduled task checks once a minute, starts a stopped monitor,
+  or restarts it if there has been no progress for 105 seconds. It allows startup time,
+  respects disabled tasks and startup triggers, and logs recovery actions to `watchdog.log`.
+  For maintenance, create an empty `.monitor-runtime/watchdog.pause` before stopping the
+  task and remove it when finished.
+- **Linux:** the user service sends progress notifications to systemd. The service uses
+  a 105-second watchdog timeout and a ten-second restart delay. Use `systemctl --user stop
+  internet-connection-and-remote-device-monitor.service` for planned maintenance.
+
+The watchdog checks local program progress, not the result of a network probe.
+Long waits between cycles continue to report progress. A single blocking operation
+must finish within the watchdog timeout. A restart affects the monitor, not the computer.
+State writes retry transient file locks; if a snapshot cannot be replaced, the monitor
+keeps running and retries on a later cycle.
 
 ## Linux installation
 
@@ -449,7 +473,7 @@ Use the desktop shortcut or run:
 Windows:
 
 ```powershell
-& "$env:USERPROFILE\anaconda3\envs\QuantumMat\pythonw.exe" gui.py
+pythonw.exe gui.py
 ```
 
 Linux:
@@ -536,6 +560,8 @@ It can remain enabled even when observer-Internet monitoring is disabled.
 | `state.json` | Persistent alert and recovery state. |
 | `monitor.log` | Current important-event log. |
 | `install_scheduled_task.ps1` | Windows task and shortcut installer. |
+| `install_watchdog.ps1`, `watchdog.ps1` | Windows watchdog registration and recovery. |
+| `worker_health.py`, `safe_store.py` | Local progress reporting and resilient state storage. |
 | `install_linux.sh` | Linux systemd user-service and desktop installer. |
 | `assets/internet-connection-and-remote-device-monitor.ico` | Application and shortcut icon. |
 
@@ -571,6 +597,12 @@ run the appropriate installer again and review any displayed error.
 ### Changed settings are not active
 
 Select `Save and restart monitor` so the background process reloads `config.json`.
+
+## Tests
+
+Run `python -m unittest discover -s tests` for local tests. On Windows,
+`.\tests\test_watchdog.ps1` exercises scheduler decisions using mocks; it does not
+register, stop or restart any real task.
 
 ## Security
 

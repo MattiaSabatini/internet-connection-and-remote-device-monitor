@@ -11,3 +11,7 @@ remote-modem-monitor.xml.tmp
 __pycache__/
 *.pyc
 .pytest_cache/
+.monitor-runtime/
+watchdog.log*
+*.next
+.venv/

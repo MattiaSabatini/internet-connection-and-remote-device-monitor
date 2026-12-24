@@ -32,17 +32,10 @@ try:
 except Exception:  # Import may fail when Linux has no graphical display or tray backend.
     pystray = None  # type: ignore[assignment]
 
-from monitor import (
-    DEFAULT_CONFIG,
-    DEFAULT_ENV,
-    Endpoint,
-    build_notification_channels,
-    build_notifier,
-    load_settings,
-    tcp_probe,
-    timestamp,
-    verify_observer_internet,
-)
+if __package__:
+    from . import monitor as core
+else:
+    import monitor as core
 
 
 ROOT = Path(__file__).resolve().parent
@@ -240,7 +233,7 @@ def set_automatic_start(enabled: bool) -> tuple[bool, str]:
     return True, f"Automatic start was {state}."
 
 
-def create_desktop_shortcut() -> tuple[bool, str]:
+def create_desktop_shortcut(app_dir: Path = ROOT) -> tuple[bool, str]:
     if not IS_WINDOWS:
         desktop = USER_DIRECTORY / "Desktop"
         desktop.mkdir(parents=True, exist_ok=True)
@@ -249,7 +242,7 @@ def create_desktop_shortcut() -> tuple[bool, str]:
             "[Desktop Entry]\n"
             "Type=Application\n"
             "Name=Internet Connection & Remote Device Monitor\n"
-            f'Exec="{sys.executable}" "{ROOT / "gui.py"}"\n'
+            f'Exec="{sys.executable}" "{app_dir / "gui.py"}"\n'
             f"Icon={ICON_PNG}\n"
             "Terminal=false\n"
             "Categories=Network;Utility;\n",
@@ -260,15 +253,15 @@ def create_desktop_shortcut() -> tuple[bool, str]:
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     if not pythonw.exists():
         pythonw = Path(sys.executable)
-    desktop = Path(os.environ.get("USERPROFILE", str(ROOT))) / "Desktop"
+    desktop = Path(os.environ.get("USERPROFILE", str(app_dir))) / "Desktop"
     shortcut = desktop / "Internet Connection & Remote Device Monitor.lnk"
-    arguments = f'"{ROOT / "gui.py"}"'
+    arguments = f'"{app_dir / "gui.py"}"'
     script = (
         "$shell=New-Object -ComObject WScript.Shell; "
         f"$shortcut=$shell.CreateShortcut('{str(shortcut).replace(chr(39), chr(39) * 2)}'); "
         f"$shortcut.TargetPath='{str(pythonw).replace(chr(39), chr(39) * 2)}'; "
         f"$shortcut.Arguments='{arguments.replace(chr(39), chr(39) * 2)}'; "
-        f"$shortcut.WorkingDirectory='{str(ROOT).replace(chr(39), chr(39) * 2)}'; "
+        f"$shortcut.WorkingDirectory='{str(app_dir).replace(chr(39), chr(39) * 2)}'; "
         f"$shortcut.IconLocation='{str(ICON_ICO).replace(chr(39), chr(39) * 2)}'; "
         "$shortcut.Description='Open Internet Connection & Remote Device Monitor'; $shortcut.Save()"
     )
@@ -279,13 +272,15 @@ def create_desktop_shortcut() -> tuple[bool, str]:
 
 
 class MonitorGUI:
-    def __init__(self, config_path: Path, start_minimized: bool = False) -> None:
+    def __init__(self, config_path: Path, start_minimized: bool = False, *, app_dir: Path = ROOT) -> None:
         if tk is None or Image is None or ImageTk is None:
             raise RuntimeError("The GUI requires Tk and Pillow; the background monitor can run without them")
         if pystray is None:
             raise RuntimeError("The GUI requires pystray and a graphical system-tray backend")
         self.config_path = config_path.resolve()
-        self.use_tray_icon = load_settings(self.config_path).use_tray_icon
+        self.app_dir = app_dir.resolve()
+        self.env_path = self.app_dir / ".env"
+        self.use_tray_icon = core.load_settings(self.config_path).use_tray_icon
         self.root = tk.Tk()
         self.root.title("Internet Connection & Remote Device Monitor")
         self.root.geometry("900x680")
@@ -848,7 +843,7 @@ class MonitorGUI:
             )
             temporary = self.config_path.with_suffix(self.config_path.suffix + ".tmp")
             temporary.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
-            load_settings(temporary)
+            core.load_settings(temporary)
             os.replace(temporary, self.config_path)
             automatic_ok, automatic_detail = set_automatic_start(
                 self.start_automatically.get()
@@ -866,7 +861,7 @@ class MonitorGUI:
 
     def load_notification_form(self) -> None:
         try:
-            values = read_env_values(DEFAULT_ENV)
+            values = read_env_values(self.env_path)
             telegram_default = bool(
                 values.get("TELEGRAM_BOT_TOKEN") and values.get("TELEGRAM_CHAT_ID")
             )
@@ -932,7 +927,7 @@ class MonitorGUI:
                 "RSS_PUBLIC_URL": values["RSS_PUBLIC_URL"],
                 "RSS_TITLE": values["RSS_TITLE"] or "Internet Connection & Remote Device Monitor events",
             }
-            update_env_file(DEFAULT_ENV, updates)
+            update_env_file(self.env_path, updates)
             success, detail = restart_monitor_task()
             if not success:
                 raise RuntimeError(detail)
@@ -945,7 +940,7 @@ class MonitorGUI:
             messagebox.showerror("Notification settings error", str(exc))
 
     def _collect_status(self) -> dict[str, object]:
-        settings = load_settings(self.config_path)
+        settings = core.load_settings(self.config_path)
         state = {}
         if settings.state_file.exists():
             state = json.loads(settings.state_file.read_text(encoding="utf-8"))
@@ -955,7 +950,7 @@ class MonitorGUI:
         if task_name:
             if IS_WINDOWS:
                 escaped = task_name.replace("'", "''")
-                monitor_path = str(ROOT / "monitor.py").replace("'", "''")
+                monitor_path = str(self.app_dir / "monitor.py").replace("'", "''")
                 result = run_powershell(
                     f"$task=Get-ScheduledTask -TaskName '{escaped}' -ErrorAction SilentlyContinue; "
                     f"$target='{monitor_path}'; "
@@ -1067,7 +1062,7 @@ class MonitorGUI:
 
     def refresh_logs(self) -> None:
         try:
-            settings = load_settings(self.config_path)
+            settings = core.load_settings(self.config_path)
             files = sorted(
                 settings.log_file.parent.glob(settings.log_file.name + "*"),
                 key=lambda path: path.stat().st_mtime,
@@ -1096,8 +1091,8 @@ class MonitorGUI:
     def test_observer_internet(self) -> None:
         def worker() -> None:
             try:
-                settings = load_settings(self.config_path)
-                ok, results = verify_observer_internet(settings)
+                settings = core.load_settings(self.config_path)
+                ok, results = core.verify_observer_internet(settings)
                 details = "\n".join(
                     f"{'OK' if result.ok else 'FAILED'} — {result.detail}" for result in results
                 )
@@ -1123,7 +1118,7 @@ class MonitorGUI:
 
         def worker() -> None:
             try:
-                result = tcp_probe(Endpoint(str(target["host"]), int(target["port"])), timeout)
+                result = core.tcp_probe(core.Endpoint(str(target["host"]), int(target["port"])), timeout)
                 title = "Target test passed" if result.ok else "Target test failed"
                 self.root.after(
                     0,
@@ -1140,8 +1135,8 @@ class MonitorGUI:
         try:
             for key in NOTIFICATION_ENV_KEYS:
                 os.environ.pop(key, None)
-            notifier = build_notifier(False, DEFAULT_ENV)
-            notifier.send(f"[TEST OK] Internet Connection & Remote Device Monitor GUI\nTime: {timestamp()}")
+            notifier = core.build_notifier(False, self.env_path)
+            notifier.send(f"[TEST OK] Internet Connection & Remote Device Monitor GUI\nTime: {core.timestamp()}")
             messagebox.showinfo("Notification test", "The test notification was sent.")
         except Exception as exc:
             messagebox.showerror("Notification test failed", str(exc))
@@ -1150,19 +1145,19 @@ class MonitorGUI:
         try:
             for key in NOTIFICATION_ENV_KEYS:
                 os.environ.pop(key, None)
-            channels = build_notification_channels(DEFAULT_ENV)
+            channels = core.build_notification_channels(self.env_path)
             notifier = channels.get(channel)
             if notifier is None:
                 raise ValueError(f"{channel.title()} notifications are not enabled")
             notifier.send(
-                f"[TEST OK] Internet Connection & Remote Device Monitor {channel.title()} channel\nTime: {timestamp()}"
+                f"[TEST OK] Internet Connection & Remote Device Monitor {channel.title()} channel\nTime: {core.timestamp()}"
             )
             messagebox.showinfo("Notification test", f"The {channel.title()} test was sent.")
         except Exception as exc:
             messagebox.showerror("Notification test failed", str(exc))
 
     def create_shortcut(self) -> None:
-        success, detail = create_desktop_shortcut()
+        success, detail = create_desktop_shortcut(self.app_dir)
         if success:
             messagebox.showinfo("Desktop shortcut", detail)
         else:
@@ -1170,7 +1165,7 @@ class MonitorGUI:
 
     def open_log_folder(self) -> None:
         try:
-            settings = load_settings(self.config_path)
+            settings = core.load_settings(self.config_path)
             if IS_WINDOWS:
                 os.startfile(str(settings.log_file.parent))
             else:
@@ -1211,7 +1206,7 @@ class MonitorGUI:
             data["use_tray_icon"] = enabled
             temporary = self.config_path.with_suffix(self.config_path.suffix + ".tmp")
             temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-            load_settings(temporary)
+            core.load_settings(temporary)
             os.replace(temporary, self.config_path)
             self._apply_tray_preference(enabled)
         except Exception as exc:
@@ -1262,16 +1257,16 @@ class MonitorGUI:
         self.root.mainloop()
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(app_dir: Path = ROOT) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--config", type=Path, default=app_dir / "config.json")
     parser.add_argument("--minimized", action="store_true", help="start in the notification area")
     return parser.parse_args()
 
 
-def main() -> int:
-    args = parse_args()
-    app = MonitorGUI(args.config, start_minimized=args.minimized)
+def main(*, app_dir: Path = ROOT) -> int:
+    args = parse_args(app_dir)
+    app = MonitorGUI(args.config, start_minimized=args.minimized, app_dir=app_dir)
     app.run()
     return 0
 

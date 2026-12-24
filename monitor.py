@@ -25,6 +25,13 @@ import xml.etree.ElementTree as ET
 
 import telepot
 
+if __package__:
+    from .safe_store import StateWriter, atomic
+    from .worker_health import WorkerHealth
+else:
+    from safe_store import StateWriter, atomic
+    from worker_health import WorkerHealth
+
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_CONFIG = ROOT / "config.json"
@@ -463,10 +470,7 @@ def load_state(path: Path) -> dict[str, Any]:
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    atomic(path, state)
 
 
 def timestamp() -> str:
@@ -1162,10 +1166,11 @@ def build_notifier(dry_run: bool, env_path: Path) -> Any:
     return notifiers[0] if len(notifiers) == 1 else CompositeNotifier(notifiers)
 
 
-def parse_args(argv: Optional[Iterable[str]] = None) -> argparse.Namespace:
+def parse_args(argv: Optional[Iterable[str]] = None, *, app_dir: Path = ROOT) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--env", type=Path, default=DEFAULT_ENV)
+    parser.add_argument("--config", type=Path, default=app_dir / "config.json")
+    parser.add_argument("--env", type=Path, default=app_dir / ".env")
+    parser.add_argument("--watchdog", action="store_true", help="signal local progress to the installed supervisor")
     parser.add_argument("--once", action="store_true", help="run a single cycle")
     parser.add_argument("--dry-run", action="store_true", help="do not send notifications")
     parser.add_argument(
@@ -1178,8 +1183,8 @@ def parse_args(argv: Optional[Iterable[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Optional[Iterable[str]] = None) -> int:
-    args = parse_args(argv)
+def main(argv: Optional[Iterable[str]] = None, *, app_dir: Path = ROOT) -> int:
+    args = parse_args(argv, app_dir=app_dir)
     try:
         settings = load_settings(args.config)
         logger = configure_logging(settings.log_file)
@@ -1189,6 +1194,19 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
             print("Test notification sent.")
             return 0
 
+        supervised = args.watchdog and not args.once and not args.dry_run
+        health = WorkerHealth(
+            logger,
+            path=app_dir / ".monitor-runtime" / "worker.heartbeat" if supervised and os.name == "nt" else None,
+            notify_socket=os.environ.get("NOTIFY_SOCKET") if supervised and sys.platform.startswith("linux") else None,
+        )
+        writer = StateWriter(logger)
+
+        def checked_probe(endpoint: Endpoint, timeout: float) -> ProbeResult:
+            health.pulse()
+            return tcp_probe(endpoint, timeout)
+
+        health.pulse()
         state = load_state(settings.state_file)
         if settings.notify_restarts:
             prepare_boot_notification(state, logger)
@@ -1203,12 +1221,14 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         while True:
             if settings.notify_restarts:
                 send_pending_boot_notification(state, notifier, logger)
-            state = run_cycle(settings, state, notifier, logger)
+            health.pulse()
+            state = run_cycle(settings, state, notifier, logger, probe=checked_probe)
             state["last_cycle_at"] = timestamp()
-            save_state(settings.state_file, state)
             if args.once:
+                save_state(settings.state_file, state)
                 return 0
-            time.sleep(settings.interval_minutes * 60)
+            writer.write(settings.state_file, state)
+            health.wait(settings.interval_minutes * 60)
     except ConfigurationError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2

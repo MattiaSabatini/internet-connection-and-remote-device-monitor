@@ -1,8 +1,10 @@
+param([string]$Python = (Get-Command python.exe -ErrorAction Stop).Source)
 $ErrorActionPreference = 'Stop'
 
 $project = Split-Path -Parent $MyInvocation.MyCommand.Path
-$python = Join-Path $env:USERPROFILE 'anaconda3\envs\QuantumMat\python.exe'
-$pythonw = Join-Path $env:USERPROFILE 'anaconda3\envs\QuantumMat\pythonw.exe'
+$python = (Resolve-Path -LiteralPath $Python).Path
+$pythonw = Join-Path (Split-Path -Parent $python) 'pythonw.exe'
+$monitorTask = 'Internet Connection & Remote Device Monitor'
 $script = Join-Path $project 'monitor.py'
 $gui = Join-Path $project 'gui.py'
 $icon = Join-Path $project 'assets\internet-connection-and-remote-device-monitor.ico'
@@ -33,13 +35,19 @@ if (-not (Test-Path -LiteralPath $config)) {
     throw "Configuration was not found. Copy config.example.json to config.json and edit it first."
 }
 
-$action = New-ScheduledTaskAction -Execute $python -Argument ('"{0}"' -f $script) -WorkingDirectory $project
+foreach ($name in $monitorTask, "$monitorTask GUI", "$monitorTask - Watchdog") {
+    $registered = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
+    if ($registered -and $registered.Actions.WorkingDirectory -ne $project) {
+        throw "The task '$name' belongs to another installation."
+    }
+}
+$action = New-ScheduledTaskAction -Execute $python -Argument ('"{0}" --watchdog' -f $script) -WorkingDirectory $project
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $settings = New-ScheduledTaskSettingsSet `
     -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -RestartCount 5 `
     -RestartInterval (New-TimeSpan -Minutes 1) `
-    -StartWhenAvailable
+    -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
 $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Limited
 foreach ($legacyTaskName in $legacyTaskNames) {
     if (Get-ScheduledTask -TaskName $legacyTaskName -ErrorAction SilentlyContinue) {
@@ -47,8 +55,12 @@ foreach ($legacyTaskName in $legacyTaskNames) {
         Unregister-ScheduledTask -TaskName $legacyTaskName -Confirm:$false
     }
 }
-Register-ScheduledTask -TaskName 'Internet Connection & Remote Device Monitor' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
-Start-ScheduledTask -TaskName 'Internet Connection & Remote Device Monitor'
+if ((Get-ScheduledTask -TaskName $monitorTask -TaskPath '\' -ErrorAction SilentlyContinue).State -eq 'Running') {
+    Stop-ScheduledTask -TaskName $monitorTask -TaskPath '\'
+}
+Register-ScheduledTask -TaskName $monitorTask -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+Start-ScheduledTask -TaskName $monitorTask
+& (Join-Path $project 'install_watchdog.ps1') -MonitorTask $monitorTask
 
 $guiAction = New-ScheduledTaskAction -Execute $pythonw -Argument ('"{0}" --minimized' -f $gui) -WorkingDirectory $project
 $guiTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
@@ -74,4 +86,4 @@ $shortcut.IconLocation = $icon
 $shortcut.Description = 'Open Internet Connection & Remote Device Monitor'
 $shortcut.Save()
 
-Write-Host 'Internet Connection & Remote Device Monitor, its GUI, and its desktop shortcut were installed.'
+Write-Host 'The monitor, watchdog, GUI and desktop shortcut were installed.'
